@@ -44,7 +44,7 @@ trap 'echo; echo "--- last 25 log lines ---"; tail -25 "$LOG"' EXIT
   # site/index.html is the rendered console; dashboard_data.json is the condensed
   # data (~100 KB) kept in git as the historical record. The 38 MB latest.json
   # stays ignored -- see .gitignore.
-  git add site/index.html garmin_data/dashboard_data.json
+  git add site/index.html garmin_data/dashboard_data.json dashboard_template.html
   if git diff --cached --quiet; then
     echo "No changes to commit -- data was already current."
   else

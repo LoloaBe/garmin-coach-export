@@ -66,6 +66,7 @@ if not sources:
 
 print(f"Merging {len(sources)} export file(s):")
 days_by_date, acts_by_id, athlete = {}, {}, None
+history_by_date = {}
 for stamp, name, d in sources:
     dd, aa = d.get("days") or [], d.get("activities") or []
     print(f"  {name}: {len(dd)} days, {len(aa)} activities")
@@ -77,6 +78,16 @@ for stamp, name, d in sources:
         acts_by_id[key] = a
     if d.get("athlete"):
         athlete = d["athlete"]          # newest file wins (list is oldest-first)
+        # Athlete-level scores are a single "as of this export" value, so the only way
+        # to get a trend is to keep one reading per export date (newest export wins).
+        end = (d.get("meta") or {}).get("end_date")
+        if end:
+            history_by_date[end] = {
+                "date": end,
+                "endurance_score": athlete.get("endurance_score"),
+                "hill_score": athlete.get("hill_score"),
+                "half_marathon_prediction_s": (athlete.get("race_predictions_s") or {}).get("half_marathon"),
+            }
 
 days_merged = [days_by_date[k] for k in sorted(days_by_date)]
 acts_merged = sorted(
@@ -139,6 +150,7 @@ act_fields = [
     "training_effect_aerobic", "training_effect_anaerobic", "training_effect_label",
     "training_load", "avg_power_w", "norm_power_w", "avg_cadence_spm", "location",
     "moderate_intensity_min", "vigorous_intensity_min", "hr_zones_min",
+    "laps",  # per-lap/interval rows (exports from 2026-10-29 on; older ones have none)
 ]
 activities_out = [{k: a.get(k) for k in act_fields} for a in acts_merged]
 
@@ -208,6 +220,7 @@ out = {
     "sports": sports_out,
     "days": days_out,
     "activities": activities_out,
+    "history": [history_by_date[k] for k in sorted(history_by_date)],
     "problems": sources[-1][2].get("problems", []),
 }
 

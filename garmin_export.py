@@ -368,16 +368,19 @@ def collect(fetch: Fetcher, days: list[date], cfg: "Config") -> dict[str, Any]:
     # --- activities --------------------------------------------------------------------
     print("  activities ...")
     activities = fetch.get("activity list", "get_activities_by_date", start, end, None, "asc") or []
-    if cfg.activity_details and activities:
+    if (cfg.laps or cfg.activity_details) and activities:
         for idx, act in enumerate(activities, start=1):
             act_id = act.get("activityId")
             if act_id is None:
                 continue
             print(f"  activity detail [{idx}/{len(activities)}]", end="\r", flush=True)
+            # Laps/intervals: one cheap call per activity, on by default -- without them
+            # interval sessions (bike sweet spot, swim CSS test) can't be checked.
             act["_splits"] = fetch.get(f"splits {act_id}", "get_activity_splits", act_id)
-            act["_weather"] = fetch.get(f"weather {act_id}", "get_activity_weather", act_id)
-            act["_hr_zones"] = fetch.get(f"hr zones {act_id}", "get_activity_hr_in_timezones", act_id)
-            act["_exercise_sets"] = fetch.get(f"sets {act_id}", "get_activity_exercise_sets", act_id)
+            if cfg.activity_details:
+                act["_weather"] = fetch.get(f"weather {act_id}", "get_activity_weather", act_id)
+                act["_hr_zones"] = fetch.get(f"hr zones {act_id}", "get_activity_hr_in_timezones", act_id)
+                act["_exercise_sets"] = fetch.get(f"sets {act_id}", "get_activity_exercise_sets", act_id)
         print(" " * 60, end="\r")
 
     return {
@@ -463,6 +466,61 @@ def index_by_date(payload: Any) -> dict[str, Any]:
     return out
 
 
+def _r(value: Any, nd: int = 0) -> float | int | None:
+    v = num(value)
+    if v is None:
+        return None
+    return int(round(v)) if nd == 0 else round(v, nd)
+
+
+def digest_laps(splits: Any, type_key: Any) -> list[dict[str, Any]] | None:
+    """Compact per-lap/interval rows from get_activity_splits (lapDTOs).
+
+    Keeps only what's needed to judge an interval session: time, distance, pace,
+    HR, power, cadence -- plus swim-specific stroke/SWOLF data. Rest laps in pool
+    swims come through with distance 0 and are flagged rest=True.
+    """
+    laps = as_list(dig(splits, "lapDTOs")) if isinstance(splits, dict) else as_list(splits)
+    if not laps:
+        return None
+    is_swim = "swim" in str(type_key or "")
+    out = []
+    for i, lap in enumerate(laps, start=1):
+        lap = as_dict(lap)
+        dist = num(lap.get("distance"))
+        dur = num(lap.get("duration")) or num(lap.get("elapsedDuration"))
+        moving = num(lap.get("movingDuration"))
+        speed = num(lap.get("averageSpeed"))
+        if not speed and dist and (moving or dur):
+            speed = dist / (moving or dur)
+        row = {
+            "i": lap.get("lapIndex") or i,
+            "dist_m": _r(dist),
+            "dur_s": _r(dur, 1),
+            "moving_s": _r(moving, 1),
+            "pace": fmt_speed(type_key, speed) if speed else None,
+            "avg_hr": _r(lap.get("averageHR")),
+            "max_hr": _r(lap.get("maxHR")),
+            "avg_power_w": _r(lap.get("averagePower")),
+            "norm_power_w": _r(lap.get("normalizedPower")),
+            "max_power_w": _r(lap.get("maxPower")),
+            "cadence": _r(lap.get("averageBikeCadence") or lap.get("averageRunCadence")
+                          or lap.get("averageSwimCadence")),
+            "elev_gain_m": _r(lap.get("elevationGain")),
+            "intensity": lap.get("intensityType"),
+        }
+        if is_swim:
+            row.update({
+                "lengths": _r(lap.get("numberOfActiveLengths")),
+                "strokes": _r(lap.get("totalNumberOfStrokes")),
+                "swolf": _r(lap.get("averageSWOLF") or lap.get("averageSwolf")),
+                "stroke": lap.get("swimStroke"),
+                "rest": not dist,
+            })
+        out.append({k: v for k, v in row.items() if v not in (None, "", "-")})
+    return out or None
+
+
 def digest_activity(act: dict[str, Any]) -> dict[str, Any]:
     """Reduce a Garmin activity record to the fields a coach actually reasons about."""
     act = as_dict(act)
@@ -514,6 +572,7 @@ def digest_activity(act: dict[str, Any]) -> dict[str, Any]:
         "temperature_c": num(act.get("maxTemperature")),
         "description": act.get("description"),
         "has_splits": bool(act.get("_splits")),
+        "laps": digest_laps(act.get("_splits"), dig(act, "activityType", "typeKey")),
     }
 
 
@@ -861,6 +920,7 @@ class Config:
     profile: str = "core"
     intraday: bool = False
     activity_details: bool = False
+    laps: bool = True
     pause: float = 0.4
     verbose: bool = False
 
@@ -961,7 +1021,9 @@ def main() -> int:
                        help="core = sleep/HRV/readiness/stress/summary; full adds SpO2, respiration, "
                             "training status, hydration, floors, VO2 max per day (default: core)")
     scope.add_argument("--activity-details", action="store_true",
-                       help="also fetch splits, weather and HR zones per activity (slow)")
+                       help="also fetch weather, HR-zone and exercise-set detail per activity (slow)")
+    scope.add_argument("--no-laps", action="store_true",
+                       help="skip per-activity laps/intervals (fetched by default: one call per activity)")
     scope.add_argument("--intraday", action="store_true",
                        help="include minute-level heart-rate and step arrays (large files)")
     scope.add_argument("--download", choices=("original", "tcx", "gpx", "kml", "csv"),
@@ -1006,6 +1068,7 @@ def main() -> int:
         profile=args.profile,
         intraday=args.intraday,
         activity_details=args.activity_details,
+        laps=not args.no_laps,
         pause=max(0.0, args.pause),
         verbose=args.verbose,
     )
