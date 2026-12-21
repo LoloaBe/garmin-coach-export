@@ -31,6 +31,12 @@ trap 'echo; echo "--- last 25 log lines ---"; tail -25 "$LOG"' EXIT
 {
   echo "=== $(date '+%Y-%m-%d %H:%M:%S') ==="
 
+  echo "-- 0/4 Pull the latest data from GitHub --"
+  # The daily GitHub Actions job (.github/workflows/daily-refresh.yml) also commits
+  # dashboard_data.json. Pull first so this run builds on top of the cloud's days
+  # and the push below doesn't get rejected.
+  git pull --rebase --autostash || echo "WARNING: git pull failed -- continuing with local data."
+
   echo "-- 1/4 Garmin export --"
   "$PYTHON" garmin_export.py --since-last --profile full --out garmin_data || exit 1
 

@@ -1,0 +1,118 @@
+# Daily Garmin refresh in the cloud: the same four steps as refresh_and_publish.sh,
+# so the dashboard keeps updating while the Mac is off. Setup: see CLOUD.md.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   GARMIN_TOKENS  contents of ~/.garminconnect/garmin_tokens.json from the Mac
+#   SECRETS_PAT    fine-grained token, this repo only, "Secrets: Read and write".
+#                  Used only to save refreshed Garmin tokens back into GARMIN_TOKENS.
+#
+# The repo is public, so this log is public: nothing here prints tokens, names or
+# health values (only day/activity counts and dates).
+name: Daily Garmin refresh
+
+on:
+  schedule:
+    - cron: "15 5 * * *"   # 05:15 UTC = 06:15 in Italy/Germany in winter (07:15 in summer)
+  workflow_dispatch: {}     # "Run workflow" button on the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: garmin-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Europe/Rome
+      GARMINTOKENS: /home/runner/.garminconnect   # default path garmin_export.py uses
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore Garmin tokens from the secret
+        env:
+          GARMIN_TOKENS: ${{ secrets.GARMIN_TOKENS }}
+        run: |
+          if [ -z "$GARMIN_TOKENS" ]; then
+            echo "::error::GARMIN_TOKENS secret is not set. See CLOUD.md."
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$GARMINTOKENS"
+          printf '%s' "$GARMIN_TOKENS" > "$GARMINTOKENS/garmin_tokens.json"
+          sha256sum "$GARMINTOKENS/garmin_tokens.json" | cut -d' ' -f1 > "$RUNNER_TEMP/tokens.sha"
+
+      - name: 1/4 Garmin export
+        run: |
+          # Continue from the last day already in the committed dashboard data,
+          # re-pulling 2 days because Garmin backfills sleep/HRV late. Max 30 days back.
+          START=$(python - <<'PY'
+          import json
+          from datetime import date, timedelta
+          today = date.today()
+          try:
+              end = json.load(open("garmin_data/dashboard_data.json"))["meta"]["end_date"]
+              start = date.fromisoformat(end) - timedelta(days=2)
+          except Exception:
+              start = today - timedelta(days=7)
+          print(max(start, today - timedelta(days=30)))
+          PY
+          )
+          echo "Fetching from $START"
+          python garmin_export.py --start "$START" --profile full --out garmin_data
+
+      - name: Save refreshed Garmin tokens back to the secret
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+        run: |
+          f="$GARMINTOKENS/garmin_tokens.json"
+          [ -f "$f" ] || exit 0
+          if [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$(cat "$RUNNER_TEMP/tokens.sha" 2>/dev/null)" ]; then
+            echo "Garmin tokens unchanged."
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::Garmin refreshed its tokens but SECRETS_PAT is not set, so they could not be saved. See CLOUD.md."
+            exit 0
+          fi
+          gh secret set GARMIN_TOKENS --repo "$GITHUB_REPOSITORY" < "$f"
+          echo "Saved refreshed Garmin tokens."
+
+      - name: 2/4 Condense for the dashboard
+        run: python build_dashboard_data.py
+
+      - name: 3/4 Render the static site page
+        run: python render_site.py
+
+      - name: 4/4 Commit + push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git add site/index.html garmin_data/dashboard_data.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit -- data was already current."
+            exit 0
+          fi
+          git commit -m "Data refresh (cloud) $(date '+%Y-%m-%d %H:%M')"
+          for i in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep 10
+          done
+          echo "::error::Push failed after 3 attempts."
+          exit 1
+
+      - name: Remove token file
+        if: always()
+        run: rm -rf "$GARMINTOKENS"

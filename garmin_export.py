@@ -197,12 +197,20 @@ def authenticate(tokenstore: str, force_login: bool = False) -> Garmin:
         try:
             api = Garmin()
             api.login(token_path)
-            print(f"Connected as {api.get_full_name() or 'Garmin user'} (saved tokens).")
+            # In CI (GitHub Actions) the run log is public on a public repo: no name there.
+            who = "Garmin user" if os.getenv("CI") else (api.get_full_name() or "Garmin user")
+            print(f"Connected as {who} (saved tokens).")
             return api
         except GarminConnectTooManyRequestsError as err:
             raise SystemExit(f"Garmin is rate-limiting this account: {err}\nWait ~15 min.")
         except (GarminConnectAuthenticationError, GarminConnectConnectionError):
             print("No usable saved session - signing in.")
+            if os.getenv("CI") and not (os.getenv("GARMIN_EMAIL") and os.getenv("GARMIN_PASSWORD")):
+                raise SystemExit(
+                    "Saved Garmin tokens were rejected and there is no terminal to sign in.\n"
+                    "Sign in on the Mac (python garmin_export.py --login), then upload the new\n"
+                    "~/.garminconnect/garmin_tokens.json to the GARMIN_TOKENS secret (see CLOUD.md)."
+                )
 
     print(
         "\nGarmin Connect sign-in. Credentials are sent straight to Garmin and never\n"
