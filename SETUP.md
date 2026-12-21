@@ -1,5 +1,7 @@
 # Automated dashboard refresh — setup
 
+> **Cloud option:** to refresh daily without the Mac (GitHub Actions), see [CLOUD.md](CLOUD.md).
+
 What this adds to the repo: `dashboard_template.html` (the dashboard's HTML/CSS/JS,
 same file Claude edits when your plan changes), `render_site.py` (turns the template +
 `garmin_data/dashboard_data.json` into a real standalone page at `site/index.html`),

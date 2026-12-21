@@ -12,6 +12,12 @@ growing past any single export window.
 
 Overlapping dates are expected (the exporter re-syncs the last 2 days because Garmin
 backfills sleep and HRV hours after the fact). Newer files win on conflict.
+
+The previous dashboard_data.json is also used as a base layer. The raw json/ folder
+only exists on the Mac (it is gitignored), so the daily cloud run (GitHub Actions)
+starts with just the committed dashboard_data.json plus the few days it just fetched.
+Seeding from it keeps the full history there, and keeps the days the cloud added
+when the Mac runs again later. Fresh raw exports always win over the seed.
 """
 import json
 import re
@@ -60,12 +66,30 @@ def mean(vals):
     return round(sum(vals) / len(vals), 1) if vals else None
 
 
+def load_seed():
+    """The previous dashboard_data.json, or {} if there is none yet."""
+    if not OUT.exists():
+        return {}
+    try:
+        with open(OUT) as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"  ! ignoring previous {OUT.name}: {e}")
+        return {}
+
+
+def act_key(a):
+    return a.get("activity_id") or f"{a.get('start_local')}|{a.get('name')}"
+
+
 sources = load_sources()
 if not sources:
     raise SystemExit(f"No Garmin exports found in {JSON_DIR} or {LATEST}")
+seed = load_seed()
 
 print(f"Merging {len(sources)} export file(s):")
 days_by_date, acts_by_id, athlete = {}, {}, None
+history_by_date = {}
 for stamp, name, d in sources:
     dd, aa = d.get("days") or [], d.get("activities") or []
     print(f"  {name}: {len(dd)} days, {len(aa)} activities")
@@ -73,10 +97,19 @@ for stamp, name, d in sources:
         if row.get("date"):
             days_by_date[row["date"]] = row
     for a in aa:
-        key = a.get("activity_id") or f"{a.get('start_local')}|{a.get('name')}"
-        acts_by_id[key] = a
+        acts_by_id[act_key(a)] = a
     if d.get("athlete"):
         athlete = d["athlete"]          # newest file wins (list is oldest-first)
+        # Athlete-level scores are a single "as of this export" value, so the only way
+        # to get a trend is to keep one reading per export date (newest export wins).
+        end = (d.get("meta") or {}).get("end_date")
+        if end:
+            history_by_date[end] = {
+                "date": end,
+                "endurance_score": athlete.get("endurance_score"),
+                "hill_score": athlete.get("hill_score"),
+                "half_marathon_prediction_s": (athlete.get("race_predictions_s") or {}).get("half_marathon"),
+            }
 
 days_merged = [days_by_date[k] for k in sorted(days_by_date)]
 acts_merged = sorted(
@@ -90,6 +123,8 @@ prs_wanted = {
     "Longest run (distance)", "Longest ride (distance)", "1 km (time)", "1 mile (time)",
     "Biggest ascent",
 }
+if not athlete and seed.get("athlete"):
+    athlete = seed["athlete"]           # already condensed; same keys as athlete_out
 athlete = athlete or {}
 prs = [p for p in (athlete.get("personal_records") or []) if p.get("label") in prs_wanted]
 athlete_out = {
@@ -139,8 +174,28 @@ act_fields = [
     "training_effect_aerobic", "training_effect_anaerobic", "training_effect_label",
     "training_load", "avg_power_w", "norm_power_w", "avg_cadence_spm", "location",
     "moderate_intensity_min", "vigorous_intensity_min", "hr_zones_min",
+    "laps",  # per-lap/interval rows (exports from 2026-10-29 on; older ones have none)
 ]
 activities_out = [{k: a.get(k) for k in act_fields} for a in acts_merged]
+
+# ---------------------------------------------------------------- seed (previous output)
+# Days/activities already in dashboard_data.json but not in any raw file present here
+# are kept as they were. Anything the raw files cover replaces the seeded copy.
+seed_days = {d["date"]: d for d in seed.get("days") or [] if d.get("date")}
+seed_days.update({d["date"]: d for d in days_out})
+days_out = [seed_days[k] for k in sorted(seed_days)]
+
+seed_acts = {act_key(a): a for a in seed.get("activities") or []}
+seed_acts.update({act_key(a): a for a in activities_out})
+activities_out = sorted(
+    seed_acts.values(), key=lambda a: (a.get("date") or "", a.get("start_local") or "")
+)
+
+seed_history = {h["date"]: h for h in seed.get("history") or [] if h.get("date")}
+seed_history.update(history_by_date)
+history_by_date = seed_history
+if seed:
+    print(f"  -> with previous {OUT.name}: {len(days_out)} days, {len(activities_out)} activities")
 
 # ---------------------------------------------------------------- weeks (recomputed)
 # Can't merge the exporters' own week rollups: a week split across two export files
@@ -208,6 +263,7 @@ out = {
     "sports": sports_out,
     "days": days_out,
     "activities": activities_out,
+    "history": [history_by_date[k] for k in sorted(history_by_date)],
     "problems": sources[-1][2].get("problems", []),
 }
 
