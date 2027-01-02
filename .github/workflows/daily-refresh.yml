@@ -13,6 +13,10 @@ name: Daily Garmin refresh
 on:
   schedule:
     - cron: "15 5 * * *"   # 05:15 UTC = 06:15 in Italy/Germany in winter (07:15 in summer)
+    # Backups: GitHub sometimes skips or delays scheduled runs. A run with nothing new
+    # makes no commit, so extra runs are harmless. Off-the-hour minutes are less busy.
+    - cron: "47 6 * * *"   # 07:47 Italy (winter)
+    - cron: "43 12 * * *"  # 13:43 Italy (winter)
   workflow_dispatch: {}     # "Run workflow" button on the Actions tab
 
 permissions:
